@@ -29,6 +29,13 @@ button:disabled{opacity:.6;cursor:wait}
 .feat{background:var(--card);border-radius:18px;padding:18px;border:1px solid #ffffff0d}
 .feat b{display:block;margin-bottom:4px}.feat span{color:var(--muted);font-size:.92rem}
 #unlocked .dl{font-size:1.1rem;padding:16px 34px;margin:6px 0 10px}
+.cd{margin:0 auto 30px}
+.cd h2{font-size:1rem;color:var(--muted);font-weight:600;margin:0 0 12px}
+.cd-row{display:flex;justify-content:center;gap:10px;flex-wrap:wrap}
+.cd-box{background:var(--card);border:1px solid #ffffff10;border-radius:16px;min-width:78px;padding:14px 10px}
+.cd-box b{display:block;font-size:2rem;font-variant-numeric:tabular-nums;color:var(--cyan)}
+.cd-box span{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-spacing:.08em}
+#cd-done{font-size:1.4rem;font-weight:700;color:var(--ok)}
 small{color:var(--muted)}
 footer{color:var(--muted);font-size:.85rem;padding:24px 20px calc(24px + env(safe-area-inset-bottom,0px))}
 </style>
@@ -47,6 +54,17 @@ footer{color:var(--muted);font-size:.85rem;padding:24px 20px calc(24px + env(saf
   <h1>Wave Browser</h1>
   <p class="tag">A fast, clean browser by HussHussHussStudio.</p>
   <span class="badge">v0.0.4 Beta · Closed beta</span>
+
+  <section class="cd" id="countdown">
+    <h2>Official release: 1 January 2027, 12:00 (Berlin time)</h2>
+    <div class="cd-row" id="cd-row">
+      <div class="cd-box"><b id="cd-d">--</b><span>Days</span></div>
+      <div class="cd-box"><b id="cd-h">--</b><span>Hours</span></div>
+      <div class="cd-box"><b id="cd-m">--</b><span>Minutes</span></div>
+      <div class="cd-box"><b id="cd-s">--</b><span>Seconds</span></div>
+    </div>
+    <div id="cd-done" class="hidden">🎉 Wave Browser is out now!</div>
+  </section>
 
   <section class="panel" id="locked">
     <h2>🔒 Beta access required</h2>
@@ -86,18 +104,25 @@ const fromB64u = (s) => {
 };
 
 async function check(token) {
+  token = String(token).trim();
+  const m = token.match(/code=([A-Za-z0-9_\-.]+)/);   // allow pasting the whole link
+  if (m) token = m[1];
+  token = token.replace(/[`\s"']/g, "");               // ignore stray quotes/backticks/spaces
+  const parts = token.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return { ok: false, reason: "format" };
+  if (typeof crypto === "undefined" || !crypto.subtle) return { ok: false, reason: "https" };
+  let key;
   try {
-    const [p, s] = token.trim().split(".");
-    if (!p || !s) return { ok: false, reason: "invalid" };
-    const key = await crypto.subtle.importKey("jwk", PUB, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, fromB64u(s), fromB64u(p));
-    if (!valid) return { ok: false, reason: "invalid" };
-    const d = JSON.parse(new TextDecoder().decode(fromB64u(p)));
-    if (d.e * 1000 < Date.now()) return { ok: false, reason: "expired" };
-    return { ok: true, expires: d.e, url: /^https:\/\//.test(d.u) ? d.u : "" };
-  } catch (e) {
-    return { ok: false, reason: "invalid" };
-  }
+    key = await crypto.subtle.importKey("jwk", PUB, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  } catch (e) { return { ok: false, reason: "key" }; }
+  let valid = false, d;
+  try {
+    valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, fromB64u(parts[1]), fromB64u(parts[0]));
+    if (valid) d = JSON.parse(new TextDecoder().decode(fromB64u(parts[0])));
+  } catch (e) { return { ok: false, reason: "format" }; }
+  if (!valid) return { ok: false, reason: "signature" };
+  if (d.e * 1000 < Date.now()) return { ok: false, reason: "expired" };
+  return { ok: true, expires: d.e, url: /^https:\/\//.test(d.u) ? d.u : "" };
 }
 
 function show(res) {
@@ -118,9 +143,14 @@ async function verify(token, silent) {
     try { localStorage.removeItem(KEY); } catch (e) {}
     if (!silent) {
       $("msg").className = "err";
-      $("msg").textContent = res.reason === "expired"
-        ? "This code has expired. Ask a moderator for a new one."
-        : "Invalid code. Check it and try again.";
+      const texts = {
+        expired: "This code has expired. Ask a moderator for a new one.",
+        format: "That doesn't look like a full code. Copy the whole code from the DM.",
+        signature: "Invalid code (it doesn't match this site's key). Ask a moderator for a new one.",
+        key: "Site setup error: the public key in index.html is missing or broken.",
+        https: "This page must be opened over https:// to check codes."
+      };
+      $("msg").textContent = texts[res.reason] || "Invalid code. Check it and try again.";
     }
   }
   $("go").disabled = false;
@@ -136,6 +166,24 @@ if (location.hash.startsWith("#code=")) {
 } else {
   try { const saved = localStorage.getItem(KEY); if (saved) verify(saved, true); } catch (e) {}
 }
+
+// Countdown to 1 Jan 2027, 12:00 Europe/Berlin (= 11:00 UTC)
+const RELEASE = Date.parse("2027-01-01T11:00:00Z");
+function tick() {
+  let diff = Math.max(0, RELEASE - Date.now());
+  if (diff === 0) {
+    $("cd-row").classList.add("hidden");
+    $("cd-done").classList.remove("hidden");
+    return false;
+  }
+  const s = Math.floor(diff / 1000);
+  $("cd-d").textContent = Math.floor(s / 86400);
+  $("cd-h").textContent = String(Math.floor(s % 86400 / 3600)).padStart(2, "0");
+  $("cd-m").textContent = String(Math.floor(s % 3600 / 60)).padStart(2, "0");
+  $("cd-s").textContent = String(s % 60).padStart(2, "0");
+  return true;
+}
+if (tick()) { const iv = setInterval(() => { if (!tick()) clearInterval(iv); }, 1000); }
 </script>
 </body>
 </html>
